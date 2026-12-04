@@ -10,6 +10,7 @@ Unreleased.
 ## Unreleased
 
 ### New
+- Security restrictions: add an "App uninstall" (Allow / Block) setting backed by `UserManager.DISALLOW_UNINSTALL_APPS`.
 - Android agent: headless / non-QR provisioning via Managed Configurations (`DevicePolicyManager.getApplicationRestrictions`) and optional `BuildConfig` defaults (`MDM_BASE_URL`, `MDM_ENROLL_TOKEN`, `MDM_HIDE_PACKAGES`), #196.
 
 Upgrading
