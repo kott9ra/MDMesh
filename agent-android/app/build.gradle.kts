@@ -14,7 +14,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.mdmesh.agent"
+        applicationId = (project.findProperty("mdmAppId") as? String)?.takeIf { it.isNotBlank() } ?: System.getenv("MDM_APP_ID")?.takeIf { it.isNotBlank() } ?: "com.mdmesh.agent"
         minSdk = 24
         targetSdk = 35
         // Release CI overrides these from the git tag (see release/version.sh); the defaults are the
