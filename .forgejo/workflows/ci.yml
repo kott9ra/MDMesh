@@ -71,7 +71,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Maven build and unit tests
-        run: mvn -B test
+        run: |
+          cp -n server/build.properties.example server/build.properties || true
+          mvn -B test
 
   verify-web:
     needs: detect-changes
