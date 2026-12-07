@@ -1,0 +1,121 @@
+name: MDMesh Monorepo CI & Release APK
+
+on:
+  push:
+    branches:
+      - develop
+      - 'feat/**'
+  workflow_dispatch:
+    inputs:
+      force_all:
+        description: 'Запустить проверки всех модулей и сборку APK принудительно'
+        required: false
+        default: 'true'
+
+env:
+  ANDROID_HOME: /opt/android-sdk
+
+jobs:
+  detect-changes:
+    runs-on: self-hosted
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+      server: ${{ steps.filter.outputs.server }}
+      web: ${{ steps.filter.outputs.web }}
+      proto: ${{ steps.filter.outputs.proto }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed paths
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || ! git rev-parse HEAD~1 >/dev/null 2>&1; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "server=true" >> "$GITHUB_OUTPUT"
+            echo "web=true" >> "$GITHUB_OUTPUT"
+            echo "proto=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only HEAD~1 HEAD)
+          echo "Changed files:"
+          echo "$CHANGED"
+          echo "$CHANGED" | grep -q '^agent-android/' && echo "android=true" >> "$GITHUB_OUTPUT" || echo "android=false" >> "$GITHUB_OUTPUT"
+          echo "$CHANGED" | grep -qE '^(server|common|pom\.xml)' && echo "server=true" >> "$GITHUB_OUTPUT" || echo "server=false" >> "$GITHUB_OUTPUT"
+          echo "$CHANGED" | grep -q '^web/' && echo "web=true" >> "$GITHUB_OUTPUT" || echo "web=false" >> "$GITHUB_OUTPUT"
+          echo "$CHANGED" | grep -q '^proto/' && echo "proto=true" >> "$GITHUB_OUTPUT" || echo "proto=false" >> "$GITHUB_OUTPUT"
+
+  verify-proto:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.proto == 'true'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate JSON schemas
+        run: |
+          python3 -c '
+          import glob, json, jsonschema
+          for path in glob.glob("proto/**/*.json", recursive=True):
+              with open(path) as f:
+                  data = json.load(f)
+              if "$schema" in data:
+                  jsonschema.Draft202012Validator.check_schema(data)
+              print("OK:", path)
+          '
+
+  verify-server:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.server == 'true'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Maven build and unit tests
+        run: mvn -B test
+
+  verify-web:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.web == 'true'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and build web console
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+  verify-and-build-android:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.android == 'true'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run detekt and unit tests
+        working-directory: agent-android
+        run: ./gradlew --no-daemon detekt testDebugUnitTest
+
+      - name: Build signed release APK on develop
+        if: github.ref == 'refs/heads/develop' && secrets.MDM_RELEASE_KEYSTORE_B64 != ''
+        working-directory: agent-android
+        env:
+          MDM_APP_ID: ${{ vars.MDM_APP_ID }}
+          MDM_BASE_URL: ${{ vars.MDM_BASE_URL }}
+          MDM_HIDE_PACKAGES: ${{ vars.MDM_HIDE_PACKAGES }}
+          MDM_RELEASE_KEY_ALIAS: ${{ vars.MDM_RELEASE_KEY_ALIAS }}
+          MDM_RELEASE_STORE_PASSWORD: ${{ secrets.MDM_RELEASE_STORE_PASSWORD }}
+          MDM_RELEASE_KEY_PASSWORD: ${{ secrets.MDM_RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/release-keystore.p12"
+          echo "$MDM_RELEASE_KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          MDM_RELEASE_STORE_FILE="$KEYSTORE_PATH" ./gradlew --no-daemon assembleRelease
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Upload signed APK artifact
+        if: github.ref == 'refs/heads/develop' && secrets.MDM_RELEASE_KEYSTORE_B64 != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdmesh-agent-release-${{ github.sha }}
+          path: agent-android/app/build/outputs/apk/release/*.apk
